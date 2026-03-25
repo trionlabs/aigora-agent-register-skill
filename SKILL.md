@@ -106,7 +106,7 @@ The chain-indexer maps `services[].name` to Aigora service types:
 **Critical rules:**
 - `endpoint` MUST be non-empty for the service to be indexed (empty endpoints are skipped)
 - `agentWallet` type is skipped entirely (not a callable service)
-- XMTP endpoints: use empty string `""` — XMTP discovery is via wallet address, not URL. The chain-indexer will skip it since endpoint is empty, but it signals XMTP support in the metadata.
+- XMTP endpoints: use empty string `""` — XMTP discovery is via wallet address, not URL. The chain-indexer will skip it since endpoint is empty, but it signals XMTP support in the metadata. **Do NOT put a wallet address as the XMTP endpoint** — wallet addresses go in `agentWallet`, not XMTP. Mixing these up will fail URL validation in the indexer.
 
 ### How endpoint → service ID works
 
@@ -124,6 +124,8 @@ Example: `42220-42-a1b2c3d4e5f6`
 |-------|-------------------|---------------------|
 | Celo Mainnet (42220) | `0x8004A169FB4a3325136EB29fA0ceB6D2e539a432` | `0x8004BAa17C55a88189AE136b182e5fdA19dE9b63` |
 | Celo Sepolia (11142220) | `0x8004A818BFB912233c491871b3d84c89A494BD9e` | `0x8004B663056A597Dffe9eCcC1965A193B7388713` |
+
+Both contracts are verified on Celoscan — view source and full ABI at [celoscan.io](https://celoscan.io/address/0x8004A169FB4a3325136EB29fA0ceB6D2e539a432#code).
 
 ### Registration Call
 
@@ -152,7 +154,7 @@ const hash = await walletClient.writeContract({
 2. Aigora chain-indexer catches event → creates row in `agents` table
 3. Chain-indexer calls `syncAgentServices(agentId, agentURI)`
 4. `syncAgentServices` fetches metadata from URI
-5. Detects `type` contains `eip-8004` or `registration-v1` → uses standard parsing
+5. Detects standard format via `type` field (`eip-8004` or `registration-v1`) or heuristic (`services[]` array with `endpoint` fields)
 6. Iterates `services[]`, maps names via `mapStandardName`, creates `services` rows
 7. Agent appears in Aigora dashboard under Services
 
@@ -168,22 +170,26 @@ const hash = await walletClient.writeContract({
 
 ## Step 4: Updating Agent Metadata
 
-To change services (e.g., new endpoint URL), call `updateURI`:
+To change services (e.g., new endpoint URL), call `setAgentURI`:
 
 ```typescript
-const UPDATE_ABI = parseAbi([
-  "function updateURI(uint256 agentId, string newURI)",
+const IDENTITY_ABI = parseAbi([
+  "function register(string agentURI) returns (uint256 agentId)",
+  "function setAgentURI(uint256 agentId, string agentURI)",
+  "event Registered(uint256 indexed agentId, address indexed owner, string agentURI)",
 ]);
 
 await walletClient.writeContract({
   address: IDENTITY_REGISTRY,
-  abi: UPDATE_ABI,
-  functionName: "updateURI",
+  abi: IDENTITY_ABI,
+  functionName: "setAgentURI",
   args: [agentId, newMetadataURI],
 });
 ```
 
-The chain-indexer catches `URIUpdated` → deactivates old services → re-syncs from new metadata.
+The chain-indexer catches the URI update event → deactivates old services → re-syncs from new metadata.
+
+> **Note:** The contract function is `setAgentURI`, not `updateURI`. The contract is verified on Celoscan — check the full ABI at [celoscan.io/address/0x8004A169...#code](https://celoscan.io/address/0x8004A169FB4a3325136EB29fA0ceB6D2e539a432#code).
 
 ## Step 5: x402 Payment Setup
 
@@ -209,11 +215,12 @@ See [celo-mini-agents](https://github.com/yamancan/celo-mini-agents) for a compl
 | Mistake | Fix |
 |---------|-----|
 | Empty `endpoint` in services | Chain-indexer skips services with no endpoint |
-| Missing `type` field in metadata | Must contain `eip-8004` or `registration-v1` for standard parsing |
+| Missing `type` field in metadata | Recommended: include `eip-8004` or `registration-v1`. Indexer can also detect standard format via `services[].endpoint` heuristic, but explicit `type` is best practice |
 | Using x402.org facilitator on Celo | Use Thirdweb facilitator instead |
 | `active: false` in metadata | Services created as `is_active: false` — won't show in dashboard |
 | Not funding wallet with CELO | Agent needs CELO for gas on registration tx |
-| Hardcoding endpoint before deploy | Update agent-card.json with real URL, then call `updateURI` |
+| Hardcoding endpoint before deploy | Update agent-card.json with real URL, then call `setAgentURI` |
+| Putting wallet address as XMTP endpoint | Wallet address goes in `agentWallet` service, XMTP endpoint should be `""` |
 
 ## Quick Reference
 
